@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sbmr"
+version = "0.1.0"
+description = "3D Spatial Bayesian Meta-Regression (sBBMR & exact closed-form sBGMR) on AlphaFold protein pockets"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+authors = [
+  {name = "Manuel A. Rivas", email = "mrivas@stanford.edu"},
+]
+keywords = [
+  "statistical-genetics",
+  "rare-variants",
+  "bayesian-meta-regression",
+  "alphafold",
+  "protein-pockets",
+  "drug-discovery",
+  "whole-exome-sequencing",
+]
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.11",
+  "pandas>=2.0",
+  "h5py>=3.9",
+  "hdf5plugin>=4.0",
+  "numba>=0.58",
+  "pyarrow>=12.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+
+[project.scripts]
+sbmr = "sbmr.cli:main"
+
+[project.urls]
+Homepage = "https://marivascruz.github.io/spatial-metaregression/"
+Repository = "https://github.com/marivascruz/sbmr"
+Manuscript = "https://marivascruz.github.io/spatial-metaregression/docs/spatial_metaregression_manuscript.pdf"
+
+[tool.setuptools.packages.find]
+where = ["src"]
