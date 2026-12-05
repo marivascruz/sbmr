@@ -111,5 +111,5 @@ python examples/quickstart_synthetic_demo.py
 
 ## Citation & Related Work
 
-- **Rivas, M. A.** *Three-Dimensional Spatial Bayesian Meta-Regression on AlphaFold Structures Uncovers Missed Disease Signals and Druggable Binding Pockets.* Stanford University Department of Biomedical Data Science (2026). [Manuscript PDF](https://marivascruz.github.io/spatial-metaregression/docs/spatial_metaregression_manuscript.pdf) · [Interactive Study Portal](https://marivascruz.github.io/spatial-metaregression/)
+- **Rivas, M. A.** *Three-Dimensional Spatial Bayesian Meta-Regression on AlphaFold Structures Uncovers Missed Disease Signals.* Stanford University Department of Biomedical Data Science (2026). [Manuscript PDF](https://marivascruz.github.io/spatial-metaregression/docs/spatial_metaregression_manuscript.pdf) · [Interactive Study Portal](https://marivascruz.github.io/spatial-metaregression/)
 - **Nason, E. *et al.*** *Systematic identification of disease-associated 3D neighborhoods in protein structures (3DNT).* *medRxiv* https://doi.org/10.64898/2026.05.29.26354366 (2026).
