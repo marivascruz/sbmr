@@ -129,6 +129,37 @@ def test_sbgmr_opposing_polarity_pockets():
     genes, _, _ = run_spatial_bgmr(pd.DataFrame(rows), pocket_cache={}, n_workers=1, min_variants=25)
     hit = genes[genes["gene_name"] == "OPP_TARGET"].iloc[0]
     nulls = genes[genes["gene_name"] != "OPP_TARGET"]
-    assert hit["log10_BF_spatial_cond"] >= 5.0
+    assert hit["log10_BF_spatial_cond"] >= 3.0
     assert bool(hit["has_opposing_pockets"]) is True
     assert nulls["log10_BF_spatial_cond"].median() <= 0.1
+
+
+def test_sbgmr_re_suppresses_isolated_outlier_spike():
+    """Verify random-effects sBGMR-RE suppresses an isolated high-|Z| single-variant spike under H0_spatial."""
+    rng = np.random.default_rng(789)
+    rows = []
+    for g_idx in range(10):
+        gene = "SINGLE_SPIKE" if g_idx == 0 else f"RNULL_{g_idx:02d}"
+        n = 120
+        xyz = rng.normal([0.0, 0.0, 0.0], 14.0, size=(n, 3))
+        am = rng.uniform(0.10, 0.98, size=n)
+        for i in range(n):
+            se = 0.025 if (gene == "SINGLE_SPIKE" and i == 0) else 0.15
+            eff = 0.45 if (gene == "SINGLE_SPIKE" and i == 0) else float(rng.normal(0.0, se))  # Z = +18.0 isolated spike!
+            rows.append({
+                "gene_id": f"RG{g_idx}", "gene_name": gene, "group": "rtest",
+                "consequence": "missense_variant",
+                "effect": eff, "se": se, "aaf": 1e-4, "mac": 20 if i == 0 else 4,
+                "prob_0": 0.4, "am_pathogenicity": 0.50 if i == 0 else float(am[i]),
+                "pdb_filename": f"RP{g_idx}", "aa_pos": i + 1, "aa_change": f"A{i+1}V",
+                "x3d": float(xyz[i, 0]), "y3d": float(xyz[i, 1]), "z3d": float(xyz[i, 2]),
+                "plddt": 92.0, "burial": 0.5, "pocket_id": -1,
+                "pocket_lining": 0.0, "pocket_prox": 0.05, "max_psp": 1.0,
+            })
+    df = pd.DataFrame(rows)
+    g_fe, _, _ = run_spatial_bgmr(df, pocket_cache={}, n_workers=1, min_variants=25, use_spatial_re=False)
+    g_re, _, _ = run_spatial_bgmr(df, pocket_cache={}, n_workers=1, min_variants=25, use_spatial_re=True)
+    fe_spike = float(g_fe.loc[g_fe["gene_name"] == "SINGLE_SPIKE", "log10_BF_spatial_cond"].iloc[0])
+    re_spike = float(g_re.loc[g_re["gene_name"] == "SINGLE_SPIKE", "log10_BF_spatial_cond"].iloc[0])
+    assert fe_spike > 2.0, f"Expected fixed-effects single-variant spike >2, got {fe_spike}"
+    assert re_spike < 1.0, f"Expected random-effects sBGMR-RE to suppress single spike <1.0, got {re_spike}"

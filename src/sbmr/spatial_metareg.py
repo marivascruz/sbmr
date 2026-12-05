@@ -1279,58 +1279,91 @@ def _fit_sbgmr_gene_chunk(args) -> Tuple[List[Dict[str, object]], List[Dict[str,
         n_pos_pockets = 0
         n_neg_pockets = 0
         has_opposing_pockets = False
+        tau2_re = 0.0
 
         if n_cand >= 1:
-            g_u0 = w_eff * (b - th_int_mid[0])
-            X_func_base = np.hstack([ones, Xc[:, act_m7]]) if act_m7 else ones
+            X_func_base0 = np.hstack([ones, Xc[:, act_m7]]) if act_m7 else ones
             prior_func_base = np.array([tau_nuis] + [mid_scale] * len(act_m7), dtype=np.float64)
-            g_f0 = w_eff * (b - X_func_base @ th_func0) if act_m7 else g_u0
+
+            # Random-effects variant-level heterogeneity (DerSimonian-Laird on non-spatial M7 residuals)
+            if cfg_d.get("use_spatial_re", True):
+                r_m7 = b - X_func_base0 @ th_func0
+                Q_m7 = float(np.sum(w_eff * (r_m7 ** 2)))
+                df_m7 = max(n - X_func_base0.shape[1], 1)
+                C_m7 = W0 - float(np.sum(w_eff ** 2)) / W0
+                tau2_re = max(0.0, (Q_m7 - df_m7) / max(C_m7, 1e-12))
+                w_sp = 1.0 / (1.0 / w_eff + tau2_re)
+            else:
+                w_sp = w_eff
+            W_sp = float(np.sum(w_sp))
+
+            # Refit intercept & M7 baselines under random-effects precision w_sp with mild residual Winsorization (|z_RE| <= 3.5)
+            z_cap = float(cfg_d.get("spatial_z_cap", 3.5)) if cfg_d.get("use_spatial_re", True) else 0.0
+            if act_m7:
+                Xc_sp = X_raw - (w_sp @ X_raw) / W_sp
+                X_func_base = np.hstack([ones, Xc_sp[:, act_m7]])
+                lm_func0_sp, th_func0_sp, _ = fit_gaussian_exact(b, w_sp, X_func_base, prior_func_base)
+            else:
+                X_func_base = ones
+                lm_func0_sp, th_func0_sp, _ = fit_gaussian_exact(b, w_sp, ones, np.array([tau_nuis]))
+
+            if z_cap > 0.0:
+                mu_f0 = X_func_base @ th_func0_sp
+                r_f0 = b - mu_f0
+                lim = z_cap / np.sqrt(w_sp)
+                b_sp = mu_f0 + np.clip(r_f0, -lim, lim)
+                lm_func0_sp, th_func0_sp, _ = fit_gaussian_exact(b_sp, w_sp, X_func_base, prior_func_base)
+            else:
+                b_sp = b
+
+            lmb0_sp, th_int_sp, _ = fit_gaussian_exact(b_sp, w_sp, ones, np.array([tau_nuis]))
+            g_u0 = w_sp * (b_sp - th_int_sp[0])
+            g_f0 = w_sp * (b_sp - X_func_base @ th_func0_sp) if act_m7 else g_u0
 
             # Global structural pocket-druggability, pocket x AM severity, and core burial (100% exact closed-form!)
             pprox_clean = np.where(np.isfinite(pocket_prox), pocket_prox, 0.0).astype(np.float64)
             bur_clean = np.where(np.isfinite(burial), burial, 0.0).astype(np.float64)
             glob_mat = np.column_stack([pprox_clean, pprox_clean * x_am_raw, bur_clean])
-            glob_c = glob_mat - (w_eff @ glob_mat)[None, :] / W0
+            glob_c = glob_mat - (w_sp @ glob_mat)[None, :] / W_sp
             dlm_g, b_g, _ = _quad_laplace_screen(
-                glob_c, g_u0, w_eff, ones, np.array([1.0 / (tau_nuis ** 2)]), prior_scales
+                glob_c, g_u0, w_sp, ones, np.array([1.0 / (tau_nuis ** 2)]), prior_scales
             )
             l10_bf_glob_pock, beta_glob_pock = float(dlm_g[0] / ln10), float(b_g[0])
             l10_bf_glob_pock_sev, beta_glob_pock_sev = float(dlm_g[1] / ln10), float(b_g[1])
             l10_bf_glob_bur, beta_glob_bur = float(dlm_g[2] / ln10), float(b_g[2])
-            # Exact closed-form conditional druggable-pocket x AM selectivity ABOVE global M7
             if act_m7 and np.ptp(glob_c[:, 1]) > 1e-6:
                 dlm_gc, _, _ = _quad_laplace_screen(
-                    glob_c[:, 1:2], g_f0, w_eff, X_func_base, 1.0 / (prior_func_base ** 2), prior_scales
+                    glob_c[:, 1:2], g_f0, w_sp, X_func_base, 1.0 / (prior_func_base ** 2), prior_scales
                 )
                 l10_bf_glob_pock_sev_cond = float(dlm_gc[0] / ln10)
             else:
                 l10_bf_glob_pock_sev_cond = l10_bf_glob_pock_sev
 
-            # Dual-channel exact closed-form Schur-complement evaluation (0 approximation error!)
+            # Dual-channel exact closed-form Schur-complement evaluation under random-effects w_sp
             Psi_raw = np.column_stack(bases)
-            Psi_raw_c = Psi_raw - (w_eff @ Psi_raw)[None, :] / W0
+            Psi_raw_c = Psi_raw - (w_sp @ Psi_raw)[None, :] / W_sp
             Psi_sev = Psi_raw * x_am_raw[:, None]
-            Psi_sev_c = Psi_sev - (w_eff @ Psi_sev)[None, :] / W0
+            Psi_sev_c = Psi_sev - (w_sp @ Psi_sev)[None, :] / W_sp
             geom_indices = [i for i, md in enumerate(meta_list) if md["kind"] == "geom_pocket"]
 
             dlm_sev_u, gam_sev_u, se_sev_u = _quad_laplace_screen(
-                Psi_sev_c, g_u0, w_eff, ones, np.array([1.0 / (tau_nuis ** 2)]), prior_scales
+                Psi_sev_c, g_u0, w_sp, ones, np.array([1.0 / (tau_nuis ** 2)]), prior_scales
             )
             dlm_raw_u, gam_raw_u, se_raw_u = _quad_laplace_screen(
-                Psi_raw_c, g_u0, w_eff, ones, np.array([1.0 / (tau_nuis ** 2)]), prior_scales
+                Psi_raw_c, g_u0, w_sp, ones, np.array([1.0 / (tau_nuis ** 2)]), prior_scales
             )
-            lm_sev_u = lmb0 + dlm_sev_u
-            lm_raw_u = lmb0 + dlm_raw_u
+            lm_sev_u = lmb0_sp + dlm_sev_u
+            lm_raw_u = lmb0_sp + dlm_raw_u
 
             if act_m7:
                 dlm_sev_c, gam_sev_c, _ = _quad_laplace_screen(
-                    Psi_sev_c, g_f0, w_eff, X_func_base, 1.0 / (prior_func_base ** 2), prior_scales
+                    Psi_sev_c, g_f0, w_sp, X_func_base, 1.0 / (prior_func_base ** 2), prior_scales
                 )
                 dlm_raw_c, gam_raw_c, _ = _quad_laplace_screen(
-                    Psi_raw_c, g_f0, w_eff, X_func_base, 1.0 / (prior_func_base ** 2), prior_scales
+                    Psi_raw_c, g_f0, w_sp, X_func_base, 1.0 / (prior_func_base ** 2), prior_scales
                 )
-                lm_sev_c = lm_func0 + dlm_sev_c
-                lm_raw_c = lm_func0 + dlm_raw_c
+                lm_sev_c = lm_func0_sp + dlm_sev_c
+                lm_raw_c = lm_func0_sp + dlm_raw_c
             else:
                 lm_sev_c, gam_sev_c = lm_sev_u.copy(), gam_sev_u.copy()
                 lm_raw_c, gam_raw_c = lm_raw_u.copy(), gam_raw_u.copy()
@@ -1344,56 +1377,61 @@ def _fit_sbgmr_gene_chunk(args) -> Tuple[List[Dict[str, object]], List[Dict[str,
             lm_raw_cbma = float(logsumexp(lm_raw_c) - lnK)
             lm_func_sp_bma = float(logsumexp([lm_sev_cbma, lm_raw_cbma]) - ln2)
 
-            l10_bf_sev_bma = (lm_sev_bma - lmb0) / ln10
-            l10_bf_raw_bma = (lm_raw_bma - lmb0) / ln10
-            l10_bf_sp_bma = (lm_sp_bma - lmb0) / ln10
+            l10_bf_sev_bma = (lm_sev_bma - lmb0_sp) / ln10
+            l10_bf_raw_bma = (lm_raw_bma - lmb0_sp) / ln10
+            l10_bf_sp_bma = (lm_sp_bma - lmb0_sp) / ln10
 
-            l10_bf_sev_cond = (lm_sev_cbma - lm_func0) / ln10
-            l10_bf_raw_cond = (lm_raw_cbma - lm_func0) / ln10
-            l10_bf_sp_cond = (lm_func_sp_bma - lm_func0) / ln10
+            l10_bf_sev_cond = (lm_sev_cbma - lm_func0_sp) / ln10
+            l10_bf_raw_cond = (lm_raw_cbma - lm_func0_sp) / ln10
+            l10_bf_sp_cond = (lm_func_sp_bma - lm_func0_sp) / ln10
 
             if geom_indices:
                 lnKg = math.log(len(geom_indices))
                 lm_g_sev = float(logsumexp(lm_sev_u[geom_indices]) - lnKg)
                 lm_g_raw = float(logsumexp(lm_raw_u[geom_indices]) - lnKg)
-                l10_bf_geom_bma = (float(logsumexp([lm_g_sev, lm_g_raw]) - ln2) - lmb0) / ln10
+                l10_bf_geom_bma = (float(logsumexp([lm_g_sev, lm_g_raw]) - ln2) - lmb0_sp) / ln10
 
             # Opposing-polarity pockets (e.g. GoF height-increasing vs LoF height-decreasing 3D pockets!)
-            bf_raw_arr = (lm_raw_u - lmb0) / ln10
-            bf_sev_arr = (lm_sev_u - lmb0) / ln10
+            bf_raw_arr = (lm_raw_u - lmb0_sp) / ln10
+            bf_sev_arr = (lm_sev_u - lmb0_sp) / ln10
             n_pos_pockets = int(np.sum(((bf_sev_arr >= 1.8) & (gam_sev_u > 0.0)) | ((bf_raw_arr >= 1.8) & (gam_raw_u > 0.0))))
             n_neg_pockets = int(np.sum(((bf_sev_arr >= 1.8) & (gam_sev_u < 0.0)) | ((bf_raw_arr >= 1.8) & (gam_raw_u < 0.0))))
             has_opposing_pockets = (n_pos_pockets >= 1) and (n_neg_pockets >= 1)
 
-            # Exact closed-form 3D Gaussian Process field
-            lm_gp_val = lmb0
+            # Exact closed-form 3D Gaussian Process field under random-effects precision w_sp
+            lm_gp_val = lmb0_sp
             if gp_pack is not None:
                 U_gp, sd_gp = gp_pack
-                U_c = U_gp - (w_eff @ U_gp) / W0
+                U_c = U_gp - (w_sp @ U_gp) / W_sp
                 X_gp = np.hstack([ones, U_c])
                 lms_gp = [
-                    fit_gaussian_exact(b, w_eff, X_gp, np.concatenate(([tau_nuis], s * sd_gp)))[0]
+                    fit_gaussian_exact(b_sp, w_sp, X_gp, np.concatenate(([tau_nuis], s * sd_gp)))[0]
                     for s in prior_scales
                 ]
                 lm_gp_val = float(logsumexp(lms_gp) - ln_s)
-                l10_bf_gp = (lm_gp_val - lmb0) / ln10
+                l10_bf_gp = (lm_gp_val - lmb0_sp) / ln10
 
                 if act_m7:
                     X_fgp = np.hstack([X_func_base, U_c])
                     lms_fgp = [
-                        fit_gaussian_exact(b, w_eff, X_fgp, np.concatenate((prior_func_base, s * sd_gp)))[0]
+                        fit_gaussian_exact(b_sp, w_sp, X_fgp, np.concatenate((prior_func_base, s * sd_gp)))[0]
                         for s in prior_scales
                     ]
-                    l10_bf_gp_cond = (float(logsumexp(lms_fgp) - ln_s) - lm_func0) / ln10
+                    l10_bf_gp_cond = (float(logsumexp(lms_fgp) - ln_s) - lm_func0_sp) / ln10
                 else:
                     l10_bf_gp_cond = l10_bf_gp
 
-            lm_sp_only = lm00 + (lm_sp_bma - lmb0)
-            lm_func_sp_joint = lm_bma + (lm_func_sp_bma - lm_func0)
+            dlm_sp = lm_sp_bma - lmb0_sp
+            dlm_cond = lm_func_sp_bma - lm_func0_sp
+            dlm_gp = lm_gp_val - lmb0_sp
+            lm_sp_only = lm00 + dlm_sp
+            lm_sp_with_int = lmb0 + dlm_sp
+            lm_func_sp_joint = lm_bma + dlm_cond
+            lm_gp_rel = lmb0 + dlm_gp
             lm_gpock_only = lm00 + l10_bf_glob_pock_sev * ln10
             lm_gpock_cond = lm_bma + l10_bf_glob_pock_sev_cond * ln10
             lm_spatial_joint = float(
-                logsumexp([lm_sp_only, lm_sp_bma, lm_func_sp_joint, lm_gp_val, lm_gpock_only, lm_gpock_cond]) - math.log(6.0)
+                logsumexp([lm_sp_only, lm_sp_with_int, lm_func_sp_joint, lm_gp_rel, lm_gpock_only, lm_gpock_cond]) - math.log(6.0)
             )
             lm_unified = float(logsumexp([lm_nonspatial, lm_spatial_joint]) - ln2)
             l10_bf_unified = (lm_unified - lm00) / ln10
@@ -1412,8 +1450,8 @@ def _fit_sbgmr_gene_chunk(args) -> Tuple[List[Dict[str, object]], List[Dict[str,
             use_cond_rank = (l10_bf_sev_cond if use_sev else l10_bf_raw_cond) >= (l10_bf_sev_bma if use_sev else l10_bf_raw_bma)
             best_k = int(np.argmax(lm_c_use if use_cond_rank else lm_u_use))
 
-            top_bf_uncond = (lm_u_use[best_k] - lmb0) / ln10
-            top_bf_cond = (lm_c_use[best_k] - lm_func0) / ln10
+            top_bf_uncond = (lm_u_use[best_k] - lmb0_sp) / ln10
+            top_bf_cond = (lm_c_use[best_k] - lm_func0_sp) / ln10
             top_pip = float(pips_c[best_k] if use_cond_rank else pips_u[best_k])
             top_gamma = float(gam_u_use[best_k])
             top_gamma_se = float(se_u_use[best_k])
@@ -1423,8 +1461,8 @@ def _fit_sbgmr_gene_chunk(args) -> Tuple[List[Dict[str, object]], List[Dict[str,
             best_psi_eff = Psi_use[:, best_k]
             in_p = best_psi_raw >= 0.50
             dir_sign = 1.0 if top_gamma >= 0.0 else -1.0
-            enr_score = dir_sign * (b * w_eff) * best_psi_eff
-            enr_mask = in_p & (enr_score > 0.0) & (np.abs(b * np.sqrt(w_eff)) >= 1.5)
+            enr_score = dir_sign * (b * w_sp) * best_psi_eff
+            enr_mask = in_p & (enr_score > 0.0) & (np.abs(b * np.sqrt(w_sp)) >= 1.5)
             top_n_enr_vars = int(np.sum(enr_mask))
             if top_n_enr_vars >= 1:
                 am_e = am_prob_raw[enr_mask]
@@ -1446,7 +1484,7 @@ def _fit_sbgmr_gene_chunk(args) -> Tuple[List[Dict[str, object]], List[Dict[str,
                     drop_i = int(ord_v[0])
                     keep = np.ones(n, dtype=bool)
                     keep[drop_i] = False
-                    bk, wk = b[keep], w_eff[keep]
+                    bk, wk = b_sp[keep], w_sp[keep]
                     onesk = ones[keep]
                     psik = best_psi_eff[keep]
                     psikc = psik - float(wk @ psik) / max(float(np.sum(wk)), 1e-10)
@@ -1459,7 +1497,7 @@ def _fit_sbgmr_gene_chunk(args) -> Tuple[List[Dict[str, object]], List[Dict[str,
                     top_bf_lovo = (float(logsumexp(lms_lovo) - ln_s) - lmb0_k) / ln10
 
                 for k_i in np.argsort(-lm_u_use)[:5]:
-                    if (lm_u_use[k_i] - lmb0) / ln10 >= 1.0 or (lm_c_use[k_i] - lm_func0) / ln10 >= 1.0 or k_i == best_k:
+                    if (lm_u_use[k_i] - lmb0_sp) / ln10 >= 1.0 or (lm_c_use[k_i] - lm_func0_sp) / ln10 >= 1.0 or k_i == best_k:
                         md = meta_list[k_i]
                         pocket_out.append({
                             "gene_id": gid,
@@ -1483,10 +1521,10 @@ def _fit_sbgmr_gene_chunk(args) -> Tuple[List[Dict[str, object]], List[Dict[str,
                             "gamma_pocket_sd": round(float(gam_u_use[k_i]), 4),
                             "gamma_cond_sd": round(float(gam_c_use[k_i]), 4),
                             "gamma_se": round(float(se_u_use[k_i]), 4),
-                            "log10_BF_pocket": round(float((lm_u_use[k_i] - lmb0) / ln10), 4),
-                            "log10_BF_pocket_cond": round(float((lm_c_use[k_i] - lm_func0) / ln10), 4),
-                            "log10_BF_pocket_sev": round(float((lm_sev_u[k_i] - lmb0) / ln10), 4),
-                            "log10_BF_pocket_raw": round(float((lm_raw_u[k_i] - lmb0) / ln10), 4),
+                            "log10_BF_pocket": round(float((lm_u_use[k_i] - lmb0_sp) / ln10), 4),
+                            "log10_BF_pocket_cond": round(float((lm_c_use[k_i] - lm_func0_sp) / ln10), 4),
+                            "log10_BF_pocket_sev": round(float((lm_sev_u[k_i] - lmb0_sp) / ln10), 4),
+                            "log10_BF_pocket_raw": round(float((lm_raw_u[k_i] - lmb0_sp) / ln10), 4),
                             "pip_uncond": round(float(pips_u[k_i]), 4),
                             "pip_cond": round(float(pips_c[k_i]), 4),
                             "is_top_pocket": bool(k_i == best_k),
@@ -1522,6 +1560,7 @@ def _fit_sbgmr_gene_chunk(args) -> Tuple[List[Dict[str, object]], List[Dict[str,
             "n_geom_pockets": int(n_geom),
             "sum_mac": int(sum_mac),
             "mad_gene": round(float(mad_g), 4),
+            "tau_re_gene": round(float(math.sqrt(tau2_re)), 5),
             "log10_BF_nonspatial": round(float(l10_bf_nonspatial), 5),
             "log10_BF_intercept": round(float(l10_bf_int), 5),
             "log10_BF_beta_BMA": round(float(l10_bf_bma), 5),
@@ -1585,6 +1624,7 @@ def run_spatial_bgmr(
     min_variants: int = 25,
     permute_3d: bool = False,
     perm_seed: int = 42,
+    use_spatial_re: bool = True,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, Dict[str, object]]:
     t0 = time.time()
     cfg = BGMRConfig(min_variants=min_variants, n_workers=n_workers)
@@ -1658,6 +1698,7 @@ def run_spatial_bgmr(
         "gene_mad_trigger": cfg.gene_mad_trigger,
         "permute_3d": permute_3d,
         "perm_seed": perm_seed,
+        "use_spatial_re": bool(use_spatial_re),
     }
     chunk_sz = max(1, (len(packets) + n_workers * 6 - 1) // (n_workers * 6))
     chunks = [
